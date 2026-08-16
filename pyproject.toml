@@ -1,0 +1,18 @@
+[project]
+name = "qwen3-inference-learning"
+version = "0.1.0"
+description = "Local learning environment for the aios Qwen3 inference project"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "torch>=2.0",
+    "safetensors",
+    "transformers",
+    "ipykernel",
+    "rich",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "flashinfer-python==0.5.3",
+    "triton",
+]
