@@ -102,16 +102,48 @@ class MergedColumnParallelLinear(Linear):
     ) -> None:
         full_segments = torch.split(loaded_weight, self._output_sizes, dim=0)
         local_segments = []
-
-        for full_segment, local_output_size in zip(
-            full_segments, self._local_output_sizes, strict=True
+        for local_output_size, full_segment in zip(
+            self._local_output_sizes,
+            full_segments,
+            strict=True,
         ):
             start = self._tp_rank * local_output_size
             local_segments.append(full_segment.narrow(0, start, local_output_size))
-
         local_weight = torch.cat(local_segments, dim=0)
         if param.shape != local_weight.shape:
             raise RuntimeError(
                 f"Shape mismatch for {name}: expected {param.shape}, got {local_weight.shape}"
             )
         param.copy_(local_weight)
+
+
+class QKVColumnParallelLinear(MergedColumnParallelLinear):
+    def __init__(
+        self,
+        input_dim: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int,
+        bias: bool = False,
+    ) -> None:
+        self._tp_size = get_tp_size()
+        self._tp_rank = get_tp_rank()
+        if num_heads % self._tp_size != 0:
+            raise ValueError(
+                f"num_heads ({num_heads}) must be divisible by tp_size ({self._tp_size})"
+            )
+        if num_kv_heads % self._tp_size != 0:
+            raise ValueError(
+                f"num_kv_heads ({num_kv_heads}) must be divisible by tp_size ({self._tp_size})"
+            )
+        self._num_heads = num_heads
+        self._num_kv_heads = num_kv_heads
+        self._head_dim = head_dim
+        self._local_num_heads = num_heads // self._tp_size
+        self._local_num_kv_heads = num_kv_heads // self._tp_size
+        q_size = num_heads * head_dim
+        k_size = num_kv_heads * head_dim
+        v_size = num_kv_heads * head_dim
+        super().__init__(
+            input_dim=input_dim, output_sizes=[q_size, k_size, v_size], bias=bias
+        )
