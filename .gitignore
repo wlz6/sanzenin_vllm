@@ -3,3 +3,6 @@
 .python-version
 __pycache__/
 *.py[cod]
+
+# local DSH harness installation
+.dsh-local/

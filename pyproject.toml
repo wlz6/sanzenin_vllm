@@ -16,3 +16,18 @@ cuda = [
     "flashinfer-python==0.5.3",
     "triton",
 ]
+
+[dependency-groups]
+dev = ["pytest>=9.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "layers"]
+addopts = "--strict-markers -ra"
+xfail_strict = true
+markers = [
+    "cpu: correctness tests that run on CPU",
+    "cuda: correctness tests that require one CUDA GPU",
+    "distributed: real multi-GPU NCCL tests that require at least two CUDA GPUs",
+    "tp_sim: CPU tests that set TP rank and size for weight loading only",
+]

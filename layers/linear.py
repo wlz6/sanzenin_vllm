@@ -7,13 +7,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from base import BaseOP
 
-
-def get_tp_rank() -> int:
-    return dist.get_rank() if dist.is_initialized() else 0
-
-
-def get_tp_size() -> int:
-    return dist.get_world_size() if dist.is_initialized() else 1
+from utils.distributed import get_tp_rank, get_tp_size, tp_all_reduce
 
 
 class Linear(BaseOP):
@@ -63,9 +57,7 @@ class RowParallelLinear(Linear):
     def forward(self, x: torch.Tensor) -> Any:
         output = F.linear(x, self.weight, bias=None)
 
-        if self._tp_size > 1:
-            dist.all_reduce(output)
-
+        tp_all_reduce(output)
         if self.bias is not None:
             output = output + self.bias
 
