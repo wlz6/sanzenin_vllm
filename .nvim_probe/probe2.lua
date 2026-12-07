@@ -1,7 +1,0 @@
-vim.cmd("edit " .. vim.fn.getcwd() .. "/.nvim_probe/probe_sig.py")
-local buf = vim.api.nvim_get_current_buf()
-vim.wait(3000, function() return false end, 200)
-print("mason loaded:", package.loaded["mason"] ~= nil)
-print("pyright exe after:", vim.fn.executable("pyright-langserver"))
-print("PATH has mason:", vim.env.PATH:find("mason/bin", 1, true) ~= nil)
-print("lazy mason state:", require("lazy.core.config").plugins["mason.nvim"] and require("lazy.core.config").plugins["mason.nvim"]._.loaded ~= nil)
