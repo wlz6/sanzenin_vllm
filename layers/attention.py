@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
-
 from base import BaseOP
-from linear import QKVColumnParallelLinear, RowParallelLinear, get_tp_size
+from linear import QKVColumnParallelLinear, RowParallelLinear
 from norm import RMSNorm
 from rotary import RotaryEmbedding, apply_rotary_pos_emb
+
+from layers.attention_backend import TritonAttentionBackend
+from layers.kv_cache import KVCache
+from utils.context import Context
+from utils.distributed import get_tp_size
 
 
 class Qwen3Attention(BaseOP):
@@ -21,6 +25,7 @@ class Qwen3Attention(BaseOP):
         rms_norm_eps: float = 1e-6,
         rope_theta: float = 1_000_000.0,
         qkv_bias: bool = False,
+        layer_id: int = 0,
     ) -> None:
         super().__init__()
 
@@ -45,7 +50,9 @@ class Qwen3Attention(BaseOP):
         self._local_num_kv_heads = num_kv_heads // self._tp_size
         self._q_size = self._local_num_heads * self._head_dim
         self._kv_size = self._local_num_kv_heads * self._head_dim
-        self._scale = head_dim ** -0.5
+        self._scale = head_dim**-0.5
+        self.layer_id = layer_id
+        self._backend = TritonAttentionBackend()
 
         self.qkv_proj = QKVColumnParallelLinear(
             input_dim=hidden_size,
@@ -67,7 +74,14 @@ class Qwen3Attention(BaseOP):
             bias=False,
         )
 
-    def forward(self, x: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        positions: torch.Tensor,
+        *,
+        kv_cache: KVCache | None = None,
+        context: Context | None = None,
+    ) -> torch.Tensor:
         # x: [total_tokens, hidden]  positions: [total_tokens]
         # 1. QKV 投影: 列并行, 本 rank 只算本地头, 无通信
         qkv = self.qkv_proj(x)  # [T, q_size + 2 * kv_size]
@@ -86,17 +100,28 @@ class Qwen3Attention(BaseOP):
         cos, sin = self.rotary_emb(positions)  # [T, 1, D]
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
-        # 5. GQA attention. 无 cache 时 q_len == k_len, is_causal 才合法
-        # SDPA 的 3D 语义是 [num_heads, seq, dim], varlen 布局要先转置
-        o = F.scaled_dot_product_attention(
-            q.transpose(0, 1),  # [H, T, D]
-            k.transpose(0, 1),  # [KV_H, T, D]
-            v.transpose(0, 1),
-            scale=self._scale,
-            is_causal=True,
-            enable_gqa=True,
-        ).transpose(0, 1)  # 回到 [T, H, D]
+        q = q.to(v.dtype)
+        k = k.to(v.dtype)
 
-        # 6. 合回头维, 行并行输出投影(all_reduce 在里面)
+        if kv_cache is None:
+            assert (
+                context is None
+            )  # context记录 K/V 的写入位置、物理页映射、序列长度等信息
+            # 5. GQA attention. 无 cache 时 q_len == k_len, is_causal 才合法
+            # SDPA 的 3D 语义是 [num_heads, seq, dim], varlen 布局要先转置
+            o = F.scaled_dot_product_attention(
+                q.transpose(0, 1),  # [H, T, D]
+                k.transpose(0, 1),  # [KV_H, T, D]
+                v.transpose(0, 1),
+                scale=self._scale,
+                is_causal=True,
+                enable_gqa=True,
+            ).transpose(0, 1)  # 回到 [T, H, D]
+
+        else:
+            assert context is not None
+            o = self._backend.forward(q, k, v, kv_cache, self.layer_id, context)
+
         o = o.reshape(-1, self._local_num_heads * self._head_dim)
+
         return self.o_proj(o)  # [T, hidden]
