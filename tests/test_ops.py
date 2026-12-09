@@ -53,7 +53,6 @@ def test_rms_norm(device, dtype, rng, shape):
     assert_fp32_close(out, rms_norm_reference(x, weight, eps))
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="RMSNorm squares FP16 inputs before promoting to FP32")
 def test_rms_norm_large_fp16(device):
     layer = RMSNorm(4)
     layer.weight = torch.ones(4, device=device, dtype=torch.float16)

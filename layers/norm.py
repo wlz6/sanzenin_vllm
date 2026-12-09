@@ -14,6 +14,8 @@ class RMSNorm(BaseOP):
         self._eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        input_type = x.dtype
+        x = x.float()
         variance = x.pow(2).mean(dim=-1, keepdim=True)
-        return x * torch.rsqrt(variance + self._eps) * self.weight
-
+        x = x * torch.rsqrt(variance + self._eps)
+        return self.weight * x.to(input_type)
