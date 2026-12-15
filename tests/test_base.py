@@ -1,7 +1,7 @@
 import pytest
 import torch
-from base import BaseOP, OPList, StateLessOP
-from linear import Linear
+from layers.base import BaseOP, OPList, StateLessOP
+from layers.linear import Linear
 
 pytestmark = pytest.mark.cpu
 

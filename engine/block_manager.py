@@ -1,3 +1,4 @@
+import hashlib
 from collections import deque
 from dataclasses import dataclass
 
@@ -30,6 +31,39 @@ class BlockManager:
 
         self.blocks = [Block(block_id) for block_id in range(num_blocks)]
         self.hash_to_block_id: dict[bytes, int] = {}
+
+    @staticmethod
+    def compute_hash(
+        token_ids: list[int],  # 当前Block
+        prefix_hash: bytes = b"",
+    ) -> bytes:
+        h = hashlib.sha256()
+        h.update(prefix_hash)
+        for token_id in token_ids:
+            h.update(token_id.to_bytes(4, "little"))  # 四个字节小端序数据
+        return h.digest()
+
+    def find_cached_blocks(
+        self,
+        seq: Sequence,
+    ) -> list[int]:  # 返回命中缓存的block_id
+        assert seq.block_size == self.block_size
+
+        prefix_hash = b""
+        cached_blocks = []
+        max_blocks = (
+            (seq.num_tokens - 1) // self.block_size
+        )  # 为什么不全部复用 因为只存了kv没有存logits,全部复用无法得到最后一个token的 logits
+        for i in range(max_blocks):
+            start = i * self.block_size
+            end = start + self.block_size
+            token_ids = seq.token_ids[start:end]
+            prefix_hash = self.compute_hash(token_ids, prefix_hash)
+            block_id = self.hash_to_block_id.get(prefix_hash)
+            if block_id is None:
+                break
+            cached_blocks.append(block_id)
+        return cached_blocks
 
     @property
     def num_free_blocks(self) -> int:
@@ -92,6 +126,70 @@ class BlockManager:
         for _ in range(required_blocks):
             block_id = self._allocate_new_block()
             seq.block_table.append(block_id)
+
+    def allocate_with_prefix(
+        self,
+        seq: Sequence,
+        cached_blocks: list[int],
+        target_tokens: int,  # 本轮结束后,一共有多少个token持有kv cache
+    ) -> bool:
+        assert seq.block_size == self.block_size
+        assert len(seq.block_table) == 0  # 还未持有gpu物理块
+        assert seq.num_computed_tokens == 0  # 还没有任何token计算过kv
+
+        cached_tokens = len(cached_blocks) * self.block_size
+        assert cached_tokens <= target_tokens <= seq.num_tokens
+        total_blocks = (target_tokens + self.block_size - 1) // self.block_size
+        new_blocks = total_blocks - len(cached_blocks)
+        idle_cached_blocks = 0  # 在空闲显存池,但是还保留有数据
+        for block_id in cached_blocks:
+            block = self.blocks[block_id]  # 获取cpu上元数据
+            if block.ref_count == 0:
+                idle_cached_blocks += 1
+        required_free_blocks = new_blocks + idle_cached_blocks
+        if required_free_blocks > self.num_free_blocks:
+            return False
+        for block_id in cached_blocks:
+            self._acquire_block(block_id)
+            seq.block_table.append(block_id)
+        seq.num_computed_tokens = cached_tokens
+        self.allocate(seq, target_tokens)
+        return True
+
+    def cache_computed_blocks(
+        self,
+        seq: Sequence,
+        old_computed_tokens: int,
+    ) -> None:
+        assert seq.block_size == self.block_size
+        assert 0 <= old_computed_tokens <= seq.num_computed_tokens <= seq.num_tokens
+        assert seq.num_computed_tokens <= len(seq.block_table) * self.block_size
+
+        start_block = (
+            old_computed_tokens // self.block_size
+        )  # block_id 是0base的,这里能保证start是空或未满的
+        end_block = seq.num_computed_tokens // self.block_size
+        if start_block == end_block:
+            return
+        prefix_hash = b""
+
+        if start_block > 0:
+            prev_block_id = seq.block_table[start_block - 1]
+            prefix_hash = self.blocks[prev_block_id].cache_key
+            assert prefix_hash is not None
+
+        for i in range(start_block, end_block):
+            start = i * self.block_size
+            end = start + self.block_size
+            token_ids = seq.token_ids[start:end]
+
+            prefix_hash = self.compute_hash(token_ids, prefix_hash)
+
+            block_id = seq.block_table[i]
+
+            self.blocks[block_id].cache_key = prefix_hash
+
+            self.hash_to_block_id[prefix_hash] = block_id
 
     def _release_block(self, block_id: int) -> None:
         block = self.blocks[block_id]

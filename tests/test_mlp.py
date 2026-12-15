@@ -1,8 +1,8 @@
 import pytest
 import torch
 import torch.nn.functional as F
-import linear
-from mlp import Qwen3MLP
+from layers import linear
+from layers.mlp import Qwen3MLP
 
 
 def weights(rng, h, i, device, dtype):

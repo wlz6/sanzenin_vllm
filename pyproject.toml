@@ -22,7 +22,7 @@ dev = ["pytest>=9.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "layers"]
+pythonpath = ["."]
 addopts = "--strict-markers -ra"
 xfail_strict = true
 markers = [

@@ -6,8 +6,8 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn.functional as F
-from embedding import VocabParallelEmbedding
-from linear import ColumnParallelLinear, RowParallelLinear, get_tp_rank, get_tp_size
+from layers.embedding import VocabParallelEmbedding
+from layers.linear import ColumnParallelLinear, RowParallelLinear, get_tp_rank, get_tp_size
 
 from tests.reference import assert_fp32_close
 

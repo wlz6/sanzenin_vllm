@@ -41,7 +41,10 @@ def test_sequence():
     assert s.num_computed_tokens == 0
     assert s.block_table == []
     assert s.num_blocks == 1
-    assert s.sampling_params is params
+    assert s.sampling_params == params
+    assert s.sampling_params is not params
+    params.temperature = 0.9
+    assert s.sampling_params.temperature == 0.5
     s.append_tokens(9)
     assert tokens == [1, 2, 3, 4]
     assert s.token_ids == [1, 2, 3, 4, 9]

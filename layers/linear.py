@@ -5,7 +5,7 @@ from typing import Any
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-from base import BaseOP
+from layers.base import BaseOP
 
 from utils.distributed import get_tp_rank, get_tp_size, tp_all_reduce
 

@@ -1,7 +1,7 @@
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-from base import StateLessOP
+from layers.base import StateLessOP
 
 from utils.distributed import get_tp_group, get_tp_size
 

@@ -4,7 +4,7 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-from base import BaseOP
+from layers.base import BaseOP
 
 
 class RMSNorm(BaseOP):

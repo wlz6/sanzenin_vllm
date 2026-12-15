@@ -12,13 +12,14 @@ def store_kvcache_kernel(
     slot_mapping_ptr,
     k_stride,
     v_stride,
+    CAPACITY: tl.constexpr,
     D: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ):
     token_id = tl.program_id(0)
     slot = tl.load(slot_mapping_ptr + token_id)
     offsets = tl.arange(0, BLOCK_SIZE)  # 要求为2的幂
-    mask = (offsets < D) & (slot >= 0)
+    mask = (offsets < D) & (slot >= 0) & (slot < CAPACITY)
     cache_offsets = offsets + slot.to(tl.int64) * D
     k_offsets = token_id * k_stride + offsets
     v_offsets = token_id * v_stride + offsets
@@ -39,6 +40,8 @@ class KVCache:
         dtype: torch.dtype,
         device: torch.device,
     ):
+        if min(num_layers, num_blocks, block_size, num_kv_heads, head_dim) <= 0:
+            raise ValueError("KV cache dimensions must be positive")
         self.num_blocks = num_blocks
         self.block_size = block_size
         self.num_kv_heads = num_kv_heads
@@ -64,6 +67,22 @@ class KVCache:
     def store(
         self, layer_id, k: torch.Tensor, v: torch.Tensor, slot_mapping
     ):  # 这里k,v的形状:[num_tokens,num_kv_heads,head_dim]
+        if not 0 <= layer_id < self.cache.shape[1]:
+            raise IndexError("Invalid KV cache layer")
+        if k.ndim != 3 or k.shape != v.shape or k.shape[1:] != (self.num_kv_heads, self.head_dim):
+            raise ValueError("Invalid K/V shape")
+        if k.device != self.cache.device or v.device != self.cache.device or slot_mapping.device != self.cache.device:
+            raise ValueError("K/V and slot mapping must be on cache device")
+        if k.dtype != self.cache.dtype or v.dtype != self.cache.dtype:
+            raise ValueError("K/V dtype must match cache")
+        if slot_mapping.ndim != 1 or slot_mapping.numel() != k.shape[0] or slot_mapping.dtype not in (torch.int32, torch.int64):
+            raise ValueError("Invalid slot mapping")
+        # Preserve the fast path for fused QKV slices with contiguous inner dimensions.
+        if k.stride(-1) != 1 or k.stride(-2) != self.head_dim:
+            k = k.contiguous()
+        if v.stride(-1) != 1 or v.stride(-2) != self.head_dim:
+            v = v.contiguous()
+        slot_mapping = slot_mapping.contiguous()
         num_tokens = k.shape[0]
         if num_tokens == 0:
             return
@@ -80,6 +99,7 @@ class KVCache:
             slot_mapping,
             k.stride(0),
             v.stride(0),
+            self.num_blocks * self.block_size,
             D,  # pyright: ignore[reportArgumentType]
             BLOCK_SIZE,
         )

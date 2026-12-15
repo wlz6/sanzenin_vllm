@@ -21,9 +21,6 @@ class SamplingParams:
         assert 0.0 < self.top_p <= 1.0
 
 
-from enum import Enum, auto
-
-
 class SequenceStatus(Enum):
     WAITING = auto()
     RUNNING = auto()
@@ -60,7 +57,7 @@ class Sequence:
 
         self.block_table: list[int] = []
 
-        self.sampling_params = sampling_params
+        self.sampling_params = copy(sampling_params)
 
     @property
     def num_blocks(self) -> int:

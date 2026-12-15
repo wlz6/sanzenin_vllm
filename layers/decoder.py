@@ -1,8 +1,8 @@
 import torch
-from attention import Qwen3Attention
-from base import BaseOP
-from mlp import Qwen3MLP
-from norm import RMSNorm
+from layers.attention import Qwen3Attention
+from layers.base import BaseOP
+from layers.mlp import Qwen3MLP
+from layers.norm import RMSNorm
 
 from layers.kv_cache import KVCache
 from utils import context

@@ -1,5 +1,5 @@
-import embedding
-import linear
+from layers import embedding
+from layers import linear
 import pytest
 import torch
 import torch.nn.functional as F

@@ -1,7 +1,7 @@
 import torch
-from activation import SiluAndMul
-from base import BaseOP
-from linear import MergedColumnParallelLinear, RowParallelLinear
+from layers.activation import SiluAndMul
+from layers.base import BaseOP
+from layers.linear import MergedColumnParallelLinear, RowParallelLinear
 
 
 class Qwen3MLP(BaseOP):

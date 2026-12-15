@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import torch
-from base import BaseOP, OPList
-from decoder import Qwen3DecoderLayer
-from embedding import ParallelLMHead, VocabParallelEmbedding
-from norm import RMSNorm
+from layers.base import BaseOP, OPList
+from layers.decoder import Qwen3DecoderLayer
+from layers.embedding import ParallelLMHead, VocabParallelEmbedding
+from layers.norm import RMSNorm
 
 from layers.kv_cache import KVCache
-from utils import context
 from utils.context import Context
 
 

@@ -6,3 +6,9 @@ __pycache__/
 
 # local DSH harness installation
 .dsh-local/
+
+.pytest_cache/
+.ruff_cache/
+*.safetensors
+*.safetensors.index.json
+benchmark-results/

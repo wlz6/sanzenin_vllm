@@ -14,7 +14,15 @@ def build_model(
     max_model_len: int = 4096,
 ) -> Qwen3ForCausalLM:
 
-    config = AutoConfig.from_pretrained(model_path)
+    config = AutoConfig.from_pretrained(model_path, local_files_only=True)
+    if config.model_type != "qwen3":
+        raise ValueError(f"Only dense Qwen3 is supported, got {config.model_type}")
+    if not 1 < max_model_len <= config.max_position_embeddings:
+        raise ValueError("max_model_len is outside the model context limit")
+    if getattr(config, "use_sliding_window", False) or getattr(config, "sliding_window", None) is not None:
+        raise NotImplementedError("Sliding-window attention is not supported")
+    if config.hidden_act != "silu":
+        raise NotImplementedError("Only SiLU MLP is supported")
 
     rope_parameters = getattr(config, "rope_parameters", None)
     if rope_parameters is not None:
@@ -67,9 +75,11 @@ def read_weights(
         raise FileNotFoundError(model_path)
 
     for file in files:
-        weights.update(
-            load_file(str(file), device="cpu")
-        )  # 在cpu上准备完整权重,再让weight_loader切分
+        shard = load_file(str(file), device="cpu")
+        duplicates = weights.keys() & shard.keys()
+        if duplicates:
+            raise ValueError(f"Duplicate checkpoint keys: {sorted(duplicates)}")
+        weights.update(shard)
 
     return weights
 

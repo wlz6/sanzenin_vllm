@@ -1,5 +1,4 @@
 import os
-from re import I
 
 import torch
 import torch.distributed as dist

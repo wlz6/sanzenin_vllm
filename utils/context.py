@@ -1,24 +1,27 @@
+import torch
+
+
 class Context:
-    def __init__(self):
-        self.is_prefill = False
+    def __init__(self) -> None:
+        self.is_prefill: bool = False
 
         # KV Cache 写入位置
-        self.slot_mapping = None
+        self.slot_mapping: torch.Tensor | None = None
 
         # KV Cache 读取信息
-        self.block_tables = None
-        self.context_lens = None
+        self.block_tables: torch.Tensor | None = None
+        self.context_lens: torch.Tensor | None = None
 
         # Prefill 相关参数
-        self.cu_seqlens_q = None
-        self.cu_seqlens_k = None
+        self.cu_seqlens_q: torch.Tensor | None = None
+        self.cu_seqlens_k: torch.Tensor | None = None
 
-        self.max_seqlen_q = 0
-        self.max_seqlen_k = 0
+        self.max_seqlen_q: int = 0
+        self.max_seqlen_k: int = 0
 
-        self.paged_kv_indices = None  # kv实际属于的物理块
-        self.paged_kv_indptr = None  # 哪些Block属于同一个请求
-        self.paged_kv_last_page_len = None  # 最后一个Block有多少个有效token
+        self.paged_kv_indices: torch.Tensor | None = None  # kv实际属于的物理块
+        self.paged_kv_indptr: torch.Tensor | None = None  # 哪些Block属于同一个请求
+        self.paged_kv_last_page_len: torch.Tensor | None = None  # 最后一个Block有多少个有效token
 
 
 _CONTEXT = Context()

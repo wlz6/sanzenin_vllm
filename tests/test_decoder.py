@@ -1,7 +1,7 @@
 import pytest
 import torch
 import torch.nn.functional as F
-from decoder import Qwen3DecoderLayer
+from layers.decoder import Qwen3DecoderLayer
 from layers.kv_cache import KVCache
 from utils.context import Context
 from tests.reference import rms_norm_reference, rope_angles, rope_reference, causal_gqa_reference

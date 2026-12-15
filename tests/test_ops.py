@@ -1,11 +1,11 @@
 import pytest
 import torch
 import torch.nn.functional as F
-from activation import SiluAndMul
-from embedding import LMHead, ParallelLMHead, VocabEmbedding, VocabParallelEmbedding
-from linear import Linear
-from norm import RMSNorm
-from rotary import RotaryEmbedding, apply_rotary_pos_emb
+from layers.activation import SiluAndMul
+from layers.embedding import LMHead, ParallelLMHead, VocabEmbedding, VocabParallelEmbedding
+from layers.linear import Linear
+from layers.norm import RMSNorm
+from layers.rotary import RotaryEmbedding, apply_rotary_pos_emb
 
 from tests.reference import (
     assert_fp32_close,

@@ -1,7 +1,7 @@
 import pytest
 import torch
 import torch.nn.functional as F
-from attention import Qwen3Attention
+from layers.attention import Qwen3Attention
 
 from tests.reference import (
     assert_fp32_close,
@@ -155,7 +155,7 @@ def test_qwen3_attention_paged(rng, cuda_dtype, head_dim):
         assert torch.equal(actual[:, unchanged], prev[:, unchanged])
         assert torch.equal(cache.cache[:, 0], before[:, 0])
         # Verify stored K/V exactly against the current projection + RoPE.
-        from rotary import apply_rotary_pos_emb
+        from layers.rotary import apply_rotary_pos_emb
         qkv = layer.qkv_proj(pack(xs))
         q, k, v = qkv.split([heads*head_dim, kv_heads*head_dim, kv_heads*head_dim], dim=-1)
         q = layer.q_norm(q.reshape(-1, heads, head_dim))

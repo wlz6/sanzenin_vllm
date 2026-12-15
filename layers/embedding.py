@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import re
 from math import inf
-from turtle import forward
-from typing import Any
 
 import torch
-import torch.distributed as dist
 import torch.nn.functional as F
-from base import BaseOP
+from layers.base import BaseOP
 
 from utils.distributed import (
     get_tp_rank,
@@ -69,7 +65,7 @@ class VocabParallelEmbedding(VocabEmbedding):
         )
         input_ids = mask * (input_ids - self._local_vocab_size * self._tp_rank)
         output = F.embedding(input_ids, self.weight)
-        output = output * mask.unsqueeze(-1)
+        output = output.masked_fill(~mask.unsqueeze(-1), 0)
         tp_all_reduce(output)
         return output
 

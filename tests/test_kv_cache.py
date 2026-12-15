@@ -41,7 +41,6 @@ def test_store_physical_slots_and_isolate_layers(cache, cuda_dtype):
     torch.testing.assert_close(cache.cache, expected, rtol=0, atol=0)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="KVCache.store ignores strides inside each K/V token")
 def test_store_noncontiguous_head_dim(cache):
     packed = torch.arange(60, device="cuda", dtype=cache.cache.dtype).reshape(3, 2, 10)
     k, v = packed[..., ::2], packed[..., 1::2]
@@ -51,9 +50,18 @@ def test_store_noncontiguous_head_dim(cache):
     torch.testing.assert_close(cache.get_v_cache(0)[0, :3], v, rtol=0, atol=0)
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="KVCache.store assumes slot_mapping is contiguous")
 def test_store_strided_slot_mapping(cache):
     k = torch.arange(20, device="cuda", dtype=cache.cache.dtype).reshape(2, 2, 5)
     slots = torch.tensor([0, -1, 5, -1], device="cuda")[::2]
     cache.store(0, k, -k, slots)
     torch.testing.assert_close(cache.get_k_cache(0)[1, 1], k[1], rtol=0, atol=0)
+
+
+def test_store_out_of_range_slots_are_masked(cache):
+    k = torch.ones((4, 2, 5), device="cuda", dtype=cache.cache.dtype)
+    slots = torch.tensor([-1, 32, 2**31, 31], device="cuda", dtype=torch.long)
+    before = cache.cache.clone()
+    cache.store(0, k, -k, slots)
+    before[0, 0, 7, 3] = k[-1]
+    before[1, 0, 7, 3] = -k[-1]
+    torch.testing.assert_close(cache.cache, before, rtol=0, atol=0)
