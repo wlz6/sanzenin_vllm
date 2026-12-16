@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import torch
+
 from layers.base import BaseOP, OPList
 from layers.decoder import Qwen3DecoderLayer
 from layers.embedding import ParallelLMHead, VocabParallelEmbedding
-from layers.norm import RMSNorm
-
 from layers.kv_cache import KVCache
+from layers.norm import RMSNorm
+from layers.rotary import RotaryEmbedding
 from utils.context import Context
 
 
@@ -25,10 +26,17 @@ class Qwen3Model(BaseOP):
         rms_norm_eps: float = 1e-6,
         rope_theta: float = 1_000_000.0,
         qkv_bias: bool = False,
+        o_bias: bool = False,
     ) -> None:
         super().__init__()
         self.embed_tokens = VocabParallelEmbedding(
             vocab_size=vocab_size, hidden_size=hidden_size
+        )
+        # RoPE tables are read-only and live exactly as long as this model.
+        rotary_emb = RotaryEmbedding(
+            head_dim if head_dim is not None else hidden_size // num_heads,
+            max_position_embeddings,
+            rope_theta,
         )
         self.layers = OPList(
             [
@@ -43,6 +51,8 @@ class Qwen3Model(BaseOP):
                     rms_norm_eps=rms_norm_eps,
                     rope_theta=rope_theta,
                     qkv_bias=qkv_bias,
+                    o_bias=o_bias,
+                    rotary_emb=rotary_emb,
                 )
                 for i in range(num_hidden_layers)
             ]
@@ -79,6 +89,7 @@ class Qwen3ForCausalLM(BaseOP):
         rms_norm_eps: float = 1e-6,
         rope_theta: float = 1_000_000.0,
         qkv_bias: bool = False,
+        o_bias: bool = False,
         tie_word_embeddings: bool = False,
     ) -> None:
         super().__init__()
@@ -95,17 +106,15 @@ class Qwen3ForCausalLM(BaseOP):
             rms_norm_eps=rms_norm_eps,
             rope_theta=rope_theta,
             qkv_bias=qkv_bias,
+            o_bias=o_bias,
         )
 
         self.lm_head = ParallelLMHead(
             vocab_size=vocab_size,
             hidden_size=hidden_size,
+            weight=self.model.embed_tokens.weight if tie_word_embeddings else None,
         )
-
         self._tie_word_embeddings = tie_word_embeddings
-
-        if tie_word_embeddings:
-            self.lm_head.weight = self.model.embed_tokens.weight
 
     def forward(
         self,

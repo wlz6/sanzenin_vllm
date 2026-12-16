@@ -1,11 +1,11 @@
 import torch
+
 from layers.attention import Qwen3Attention
 from layers.base import BaseOP
+from layers.kv_cache import KVCache
 from layers.mlp import Qwen3MLP
 from layers.norm import RMSNorm
-
-from layers.kv_cache import KVCache
-from utils import context
+from layers.rotary import RotaryEmbedding
 from utils.context import Context
 
 
@@ -23,6 +23,8 @@ class Qwen3DecoderLayer(BaseOP):
         rms_norm_eps: float = 1e-6,
         rope_theta: float = 1_000_000.0,
         qkv_bias: bool = False,
+        o_bias: bool = False,
+        rotary_emb: RotaryEmbedding | None = None,
     ) -> None:
         super().__init__()
         self.self_attn = Qwen3Attention(
@@ -34,6 +36,8 @@ class Qwen3DecoderLayer(BaseOP):
             rms_norm_eps=rms_norm_eps,
             rope_theta=rope_theta,
             qkv_bias=qkv_bias,
+            o_bias=o_bias,
+            rotary_emb=rotary_emb,
             layer_id=layer_id,
         )
         self.mlp = Qwen3MLP(

@@ -1,9 +1,9 @@
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-from layers.base import StateLessOP
 
-from utils.distributed import get_tp_group, get_tp_size
+from layers.base import StateLessOP
+from utils.distributed import get_tp_group, get_tp_rank, get_tp_size
 
 
 class Sampler(StateLessOP):
@@ -74,6 +74,7 @@ class Sampler(StateLessOP):
         return torch.where(greedy_mask, greedy_tokens, sampled_tokens)
 
 
+@torch.inference_mode(False)
 def tp_all_gather_logits(
     local_logits: torch.Tensor,
     vocab_size: int,
@@ -91,3 +92,55 @@ def tp_all_gather_logits(
     logits = torch.cat(gathered, dim=-1)
 
     return logits[..., :vocab_size]
+
+
+@torch.inference_mode(False)
+def tp_gather_logits(
+    local_logits: torch.Tensor, vocab_size: int
+) -> torch.Tensor | None:
+    """Gather to rank zero where supported. Never probe a live group by failing a collective."""
+    group = get_tp_group()
+    if get_tp_size() == 1 or dist.get_backend(group) != "gloo":
+        return tp_all_gather_logits(local_logits, vocab_size)
+    dst = 0 if group is None else dist.get_global_rank(group, 0)
+    local = local_logits.contiguous()
+    outputs = (
+        [torch.empty_like(local) for _ in range(get_tp_size())]
+        if get_tp_rank() == 0
+        else None
+    )
+    dist.gather(local, outputs, dst=dst, group=group)
+    if outputs is None:
+        return None
+    return torch.cat(outputs, dim=-1)[..., :vocab_size]
+
+
+@torch.inference_mode(False)
+def tp_greedy_tokens(
+    local_logits: torch.Tensor, vocab_size: int
+) -> torch.Tensor | None:
+    """Gather one score and global ID per row and rank, independent of vocab size."""
+    if get_tp_size() == 1:
+        return local_logits[..., :vocab_size].argmax(dim=-1)
+    batch, width = local_logits.shape
+    start = get_tp_rank() * width
+    valid = min(width, vocab_size - start)
+    if valid > 0:
+        scores, ids = local_logits[:, :valid].max(dim=-1)
+        ids.add_(start)
+    else:
+        scores = local_logits.new_full((batch,), -torch.inf)
+        ids = torch.full(
+            (batch,), vocab_size, dtype=torch.long, device=local_logits.device
+        )
+    size = get_tp_size()
+    values = [torch.empty_like(scores) for _ in range(size)]
+    indices = [torch.empty_like(ids) for _ in range(size)]
+    dist.all_gather(values, scores, group=get_tp_group())
+    dist.all_gather(indices, ids, group=get_tp_group())
+    if get_tp_rank() != 0:
+        return None
+    # max/argmax select the first tied index. Contiguous vocab partitions
+    # make this the smallest valid global token, even if all scores are -inf.
+    ranks = torch.stack(values).argmax(dim=0, keepdim=True)
+    return torch.stack(indices).gather(0, ranks).squeeze(0)

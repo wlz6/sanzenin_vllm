@@ -1,8 +1,9 @@
 import hashlib
-from collections import deque
+from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 
-from engine.sequence import Sequence
+from engine.sequence import Sequence, require_int
 
 
 @dataclass
@@ -19,18 +20,75 @@ class BlockManager:
         block_size: int,
     ) -> None:
 
-        assert num_blocks > 0
-        assert block_size > 0
+        require_int("num_blocks", num_blocks)
+        require_int("block_size", block_size)
 
         self.num_blocks = num_blocks
         self.block_size = block_size
 
-        self.free_block_ids = deque(range(num_blocks))
+        self.free_block_ids = OrderedDict.fromkeys(range(num_blocks))
 
         self.used_block_ids: set[int] = set()
 
         self.blocks = [Block(block_id) for block_id in range(num_blocks)]
         self.hash_to_block_id: dict[bytes, int] = {}
+        # Only duplicate hashes need an ordered set. Active copies precede idle ones.
+        self._copies: dict[bytes, OrderedDict[int, None]] = {}
+        self._published: list[int] | None = None
+
+    def _publish(self, block_id: int, key: bytes) -> None:
+        block = self.blocks[block_id]
+        if block.cache_key == key:
+            return
+        if block.cache_key is not None or block.ref_count != 1:
+            raise RuntimeError("Cannot publish a shared or cached KV block")
+        if self._published is not None:
+            self._published.append(block_id)
+        previous = self.hash_to_block_id.get(key)
+        if previous is not None:
+            if key not in self._copies:
+                self._copies[key] = OrderedDict.fromkeys([previous])
+            self._copies[key][block_id] = None
+            self._copies[key].move_to_end(block_id, last=False)
+        block.cache_key = key
+        self.hash_to_block_id[key] = block_id
+
+    def _forget(self, block_id: int) -> None:
+        block = self.blocks[block_id]
+        key = block.cache_key
+        if key is None:
+            return
+        copies = self._copies.get(key)
+        if copies is not None:
+            del copies[block_id]
+            self.hash_to_block_id[key] = next(iter(copies))
+            if len(copies) == 1:
+                del self._copies[key]
+        elif self.hash_to_block_id.get(key) == block_id:
+            del self.hash_to_block_id[key]
+        block.cache_key = None
+
+    def _prioritize_copy(self, block: Block) -> None:
+        key = block.cache_key
+        if key is not None and key in self._copies:
+            copies = self._copies[key]
+            copies.move_to_end(block.block_id, last=block.ref_count == 0)
+            self.hash_to_block_id[key] = next(iter(copies))
+
+    @contextmanager
+    def publication_batch(self):
+        """Undo only this step's publications if postprocessing fails."""
+        if self._published is not None:
+            raise RuntimeError("Nested prefix publication")
+        self._published = []
+        try:
+            yield
+        except BaseException:
+            for block_id in reversed(self._published):
+                self._forget(block_id)
+            raise
+        finally:
+            self._published = None
 
     @staticmethod
     def compute_hash(
@@ -94,17 +152,12 @@ class BlockManager:
         return required_blocks <= self.num_free_blocks
 
     def _allocate_new_block(self) -> int:
-        block_id = self.free_block_ids.popleft()
+        block_id, _ = self.free_block_ids.popitem(last=False)
         block = self.blocks[block_id]
 
         assert block.ref_count == 0
 
-        if block.cache_key is not None:
-            if self.hash_to_block_id.get(block.cache_key) == block_id:
-                del self.hash_to_block_id[
-                    block.cache_key
-                ]  # 防止前缀找到当前这个分配的新的块
-            block.cache_key = None
+        self._forget(block_id)
         block.ref_count = 1
         self.used_block_ids.add(block_id)
 
@@ -144,6 +197,8 @@ class BlockManager:
         idle_cached_blocks = 0  # 在空闲显存池,但是还保留有数据
         for block_id in cached_blocks:
             block = self.blocks[block_id]  # 获取cpu上元数据
+            if block.cache_key is None:
+                return False
             if block.ref_count == 0:
                 idle_cached_blocks += 1
         required_free_blocks = new_blocks + idle_cached_blocks
@@ -187,9 +242,7 @@ class BlockManager:
 
             block_id = seq.block_table[i]
 
-            self.blocks[block_id].cache_key = prefix_hash
-
-            self.hash_to_block_id[prefix_hash] = block_id
+            self._publish(block_id, prefix_hash)
 
     def _release_block(self, block_id: int) -> None:
         block = self.blocks[block_id]
@@ -200,7 +253,8 @@ class BlockManager:
 
         if block.ref_count == 0:
             self.used_block_ids.remove(block_id)
-            self.free_block_ids.append(block_id)
+            self.free_block_ids[block_id] = None
+            self._prioritize_copy(block)
 
     def deallocate(
         self,
@@ -237,7 +291,9 @@ class BlockManager:
         block = self.blocks[block_id]
 
         if block.ref_count == 0:
-            self.free_block_ids.remove(block_id)
+            del self.free_block_ids[block_id]
             self.used_block_ids.add(block_id)
 
         block.ref_count += 1
+        if block.ref_count == 1:
+            self._prioritize_copy(block)

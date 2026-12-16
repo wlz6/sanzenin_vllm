@@ -44,6 +44,7 @@ def test_single_rank_gather(device,vocab_size):
     out=tp_all_gather_logits(local,vocab_size)
     assert torch.equal(out,local[:,:vocab_size])
 
+@pytest.mark.cpu
 def test_gather_rank_order(monkeypatch):
     a=torch.tensor([[1.,2.,3.],[4.,5.,6.]])
     b=torch.tensor([[7.,8.,-float("inf")],[9.,10.,-float("inf")]])
@@ -102,6 +103,7 @@ def test_top_p_only(device):
     out=Sampler()(logits,torch.ones(1,device=device),top_ps=torch.tensor([0.1],device=device))
     assert out.tolist()==[2]
 
+@pytest.mark.cpu
 def test_gather_noncontiguous(monkeypatch):
     a=torch.arange(12).reshape(3,4).t()
     assert not a.is_contiguous()

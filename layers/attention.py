@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
+
+from layers.attention_backend import TritonAttentionBackend
 from layers.base import BaseOP
+from layers.kv_cache import KVCache
 from layers.linear import QKVColumnParallelLinear, RowParallelLinear
 from layers.norm import RMSNorm
 from layers.rotary import RotaryEmbedding, apply_rotary_pos_emb
-
-from layers.attention_backend import TritonAttentionBackend
-from layers.kv_cache import KVCache
 from utils.context import Context
 from utils.distributed import get_tp_size
 
@@ -25,6 +25,8 @@ class Qwen3Attention(BaseOP):
         rms_norm_eps: float = 1e-6,
         rope_theta: float = 1_000_000.0,
         qkv_bias: bool = False,
+        o_bias: bool = False,
+        rotary_emb: RotaryEmbedding | None = None,
         layer_id: int = 0,
     ) -> None:
         super().__init__()
@@ -63,7 +65,12 @@ class Qwen3Attention(BaseOP):
         )
         self.q_norm = RMSNorm(self._head_dim, eps=rms_norm_eps)
         self.k_norm = RMSNorm(self._head_dim, eps=rms_norm_eps)
-        self.rotary_emb = RotaryEmbedding(
+        if rotary_emb is not None and (
+            rotary_emb.config != (self._head_dim, max_position_embeddings, rope_theta)
+            or rotary_emb._cos_cache.device != self.qkv_proj.weight.device
+        ):
+            raise ValueError("Shared RoPE configuration or device mismatch")
+        self.rotary_emb = rotary_emb or RotaryEmbedding(
             head_dim=self._head_dim,
             max_position_embeddings=max_position_embeddings,
             base=rope_theta,
@@ -71,7 +78,7 @@ class Qwen3Attention(BaseOP):
         self.o_proj = RowParallelLinear(
             input_dim=num_heads * self._head_dim,
             output_size=hidden_size,
-            bias=False,
+            bias=o_bias,
         )
 
     def forward(

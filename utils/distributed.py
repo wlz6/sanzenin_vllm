@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import torch
 import torch.distributed as dist
@@ -7,10 +9,8 @@ _TP_GROUP: dist.ProcessGroup | None = None
 
 
 def init_distributed() -> torch.device:
-    global _TP_GROUP
-
-    local_rank = int(os.environ.get("LOCAL_RANK", 0))  # 默认值单卡 为0
-    world_size = int(os.environ.get("WORLD_SIZE", 1))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))  # 默认值单卡 为0
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
 
     torch.cuda.set_device(local_rank)  # 将进程绑定到local_rank这张卡上
     device = torch.device("cuda", local_rank)
@@ -38,11 +38,56 @@ def get_tp_size() -> int:
     return dist.get_world_size(group=_TP_GROUP)
 
 
+class _ForwardGuard:
+    """A failed rank must join the next *status* vote, never the next data reduction."""
+
+    def __init__(self, device: torch.device):
+        self.flag = torch.zeros(1, dtype=torch.int32, device=device)
+        self.computing = True
+
+    def vote(self, failed: bool) -> None:
+        # A failed collective or a peer error must not trigger another vote.
+        self.computing = False
+        if failed:
+            self.flag.fill_(1)
+        dist.all_reduce(self.flag, op=dist.ReduceOp.MAX, group=_TP_GROUP)
+        if self.flag.item() and not failed:
+            raise RuntimeError("Forward failed on another TP rank")
+
+
+_forward_guard: ContextVar[_ForwardGuard | None] = ContextVar(
+    "tp_forward_guard", default=None
+)
+
+
+@contextmanager
+def tp_forward_guard(device: torch.device):
+    """Coordinate local forward errors before each reduction and before sampling."""
+    if get_tp_size() == 1:
+        yield
+        return
+    guard = _ForwardGuard(device)
+    token = _forward_guard.set(guard)
+    try:
+        yield
+    except BaseException:
+        if guard.computing:
+            guard.vote(failed=True)
+        raise
+    else:
+        guard.vote(failed=False)
+    finally:
+        _forward_guard.reset(token)
+
+
 def tp_all_reduce(x: torch.Tensor) -> torch.Tensor:
     if get_tp_size() > 1:
-        dist.all_reduce(
-            x, op=dist.ReduceOp.SUM, group=_TP_GROUP
-        )  # 原地操作,所有进程持有的x都会变成规约后的结果
+        guard = _forward_guard.get()
+        if guard is not None:
+            guard.vote(failed=False)
+        dist.all_reduce(x, op=dist.ReduceOp.SUM, group=_TP_GROUP)
+        if guard is not None:
+            guard.computing = True
     return x
 
 

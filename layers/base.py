@@ -1,21 +1,17 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable, Iterator
 from typing import (
     Any,
-    Callable,
-    Dict,
     Generic,
-    Iterable,
-    Iterator,
-    List,
     TypeAlias,
     TypeVar,
 )
 
 import torch
 
-_STATE_DICT: TypeAlias = Dict[str, torch.Tensor]
+_STATE_DICT: TypeAlias = dict[str, torch.Tensor]
 _WEIGHT_LOADER: TypeAlias = Callable[
     [str, torch.Tensor, torch.Tensor],  # 当前参数名 当前模块tensor 完整tensor
     None,
@@ -36,17 +32,21 @@ class BaseOP:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.forward(*args, **kwargs)
 
-    def state_dict(self, *, prefix: str = "") -> _STATE_DICT:
-        result: _STATE_DICT = {}
-
+    def named_weights(
+        self, *, prefix: str = ""
+    ) -> Iterator[tuple[str, BaseOP, torch.Tensor]]:
+        """Iterate destination buffers with their owning (possibly sharded) layer."""
         for name, param in self.__dict__.items():
             if name.startswith("_"):
                 continue
+            key = _concat_prefix(prefix, name)
             if isinstance(param, torch.Tensor):
-                result[_concat_prefix(prefix, name)] = param
+                yield key, self, param
             elif isinstance(param, BaseOP):
-                result.update(param.state_dict(prefix=_concat_prefix(prefix, name)))
-        return result
+                yield from param.named_weights(prefix=key)
+
+    def state_dict(self, *, prefix: str = "") -> _STATE_DICT:
+        return {key: param for key, _, param in self.named_weights(prefix=prefix)}
 
     def register_weight_loader(
         self,
@@ -139,8 +139,8 @@ class StateLessOP(BaseOP):
     def __init__(self) -> None:
         super().__init__()
 
-    def state_dict(self, *, prefix: str = "") -> _STATE_DICT:
-        return {}
+    def named_weights(self, *, prefix: str = ""):
+        return iter(())
 
     def load_state_dict(
         self,
@@ -159,7 +159,7 @@ T = TypeVar("T", bound=BaseOP)
 
 
 class OPList(BaseOP, Generic[T]):
-    def __init__(self, ops: List[T]) -> None:
+    def __init__(self, ops: list[T]) -> None:
         super().__init__()
         self.op_list = ops
 
@@ -177,11 +177,9 @@ class OPList(BaseOP, Generic[T]):
             x = op(x)
         return x
 
-    def state_dict(self, *, prefix: str = "") -> _STATE_DICT:
-        result: _STATE_DICT = {}
+    def named_weights(self, *, prefix: str = ""):
         for i, op in enumerate(self.op_list):
-            result.update(op.state_dict(prefix=_concat_prefix(prefix, str(i))))
-        return result
+            yield from op.named_weights(prefix=_concat_prefix(prefix, str(i)))
 
     def load_state_dict(
         self,

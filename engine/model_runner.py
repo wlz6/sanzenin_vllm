@@ -4,10 +4,10 @@ import torch.distributed as dist
 from engine.block_manager import BlockManager
 from engine.scheduler import ScheduleOutput
 from layers.kv_cache import KVCache
-from layers.sampler import Sampler, tp_all_gather_logits
+from layers.sampler import Sampler, tp_gather_logits, tp_greedy_tokens
 from models.qwen3 import Qwen3ForCausalLM
 from utils.context import Context
-from utils.distributed import get_tp_group, get_tp_rank, get_tp_size
+from utils.distributed import get_tp_group, get_tp_rank, get_tp_size, tp_forward_guard
 
 
 class ModelRunner:
@@ -183,29 +183,59 @@ class ModelRunner:
     def run(self, output: ScheduleOutput) -> dict[int, int]:
         if not output.items:
             return {}
-        input_ids, positions, context, token_indices = self._prepare_batch(output)
-        hidden_states = self.model(
-            input_ids, positions, kv_cache=self.kv_cache, context=context
-        )
-        # 未完成的 Chunked Prefill 仍需写入 KV，但无需计算 Logits 或采样。
-        if token_indices.numel() == 0:
-            return {}
-        local_logits = self.model.compute_logits(
-            hidden_states, token_indices
-        )  # token_indices是需要采样的token索引
-        logits = tp_all_gather_logits(local_logits, self.model.lm_head._org_vocab_size)
-        seq_ids, temperatures, top_ks, top_ps = self._prepare_sampling(output)
-        assert logits.shape[0] == len(seq_ids)
-        if get_tp_rank() == 0:
-            sampled_tokens = self.sampler(logits, temperatures, top_ks, top_ps)
+        with tp_forward_guard(self.device):
+            input_ids, positions, context, token_indices = self._prepare_batch(output)
+            hidden_states = self.model(
+                input_ids, positions, kv_cache=self.kv_cache, context=context
+            )
+            if token_indices.numel() == 0:
+                # No sampled_tokens.tolist() barrier on a prefill-only step.
+                if self.device.type == "cuda":
+                    torch.cuda.current_stream(self.device).synchronize()
+                return {}
+            local_logits = self.model.compute_logits(hidden_states, token_indices)
+        vocab_size = self.model.lm_head._org_vocab_size
+        distributed = get_tp_size() > 1
+        if distributed and all(
+            item.seq.sampling_params.temperature == 0
+            for item in output.items
+            if item.should_sample
+        ):
+            seq_ids = [item.seq.seq_id for item in output.items if item.should_sample]
+            sampled_tokens = tp_greedy_tokens(local_logits, vocab_size)
         else:
-            sampled_tokens = torch.empty(
-                (len(seq_ids),), dtype=torch.long, device=self.device
-            )  # 缓冲区用于接收结果
-        if get_tp_size() > 1:
-            group = get_tp_group()
-            src = 0 if group is None else dist.get_global_rank(group, 0)
-            dist.broadcast(sampled_tokens, src=src, group=group)
-        return dict(
-            zip(seq_ids, sampled_tokens.tolist(), strict=True)
-        )  # 输出{seq:token_id}
+            seq_ids, temperatures, top_ks, top_ps = self._prepare_sampling(output)
+            logits = tp_gather_logits(local_logits, vocab_size)
+            sampled_tokens = None
+            if get_tp_rank() == 0:
+                try:
+                    sampled_tokens = self.sampler(logits, temperatures, top_ks, top_ps)
+                except Exception:
+                    # Peers are waiting for the token broadcast. Signal failure
+                    # before unwinding so they cannot commit this batch.
+                    if distributed:
+                        self._broadcast(
+                            torch.full(
+                                (len(seq_ids),),
+                                -1,
+                                device=self.device,
+                                dtype=torch.long,
+                            )
+                        )
+                    raise
+        if distributed:
+            if sampled_tokens is None:
+                sampled_tokens = torch.empty(
+                    len(seq_ids), device=self.device, dtype=torch.long
+                )
+            self._broadcast(sampled_tokens)
+        tokens = sampled_tokens.tolist()
+        if -1 in tokens:
+            raise RuntimeError("Sampling failed on TP rank zero")
+        return dict(zip(seq_ids, tokens, strict=True))
+
+    @staticmethod
+    def _broadcast(tokens: torch.Tensor) -> None:
+        group = get_tp_group()
+        src = 0 if group is None else dist.get_global_rank(group, 0)
+        dist.broadcast(tokens, src=src, group=group)

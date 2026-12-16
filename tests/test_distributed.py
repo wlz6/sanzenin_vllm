@@ -8,6 +8,7 @@ import torch.multiprocessing as mp
 import torch.nn.functional as F
 from layers.embedding import VocabParallelEmbedding
 from layers.linear import ColumnParallelLinear, RowParallelLinear, get_tp_rank, get_tp_size
+from utils.distributed import init_distributed
 
 from tests.reference import assert_fp32_close
 
@@ -97,3 +98,38 @@ def test_nccl_tp_matches_dense(nccl_init_method, dtype):
                 if not torch.cuda.is_bf16_supported():
                     pytest.skip(f"CUDA GPU {rank} 不支持 BF16")
     mp.spawn(nccl_worker, args=(2, nccl_init_method, dtype), nprocs=2, join=True)
+
+
+@pytest.mark.cpu
+def test_init_distributed_single_process(monkeypatch):
+    calls = []
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "1")
+    monkeypatch.setattr(torch.cuda, "set_device", lambda index: calls.append(("set_device", index)))
+    monkeypatch.setattr(
+        dist,
+        "init_process_group",
+        lambda *args, **kwargs: calls.append(("init", args, kwargs)),
+    )
+    device = init_distributed()
+    assert device == torch.device("cuda", 1)
+    assert calls == [("set_device", 1)]
+
+
+@pytest.mark.cpu
+def test_init_distributed_initializes_process_group(monkeypatch):
+    calls = []
+    monkeypatch.setenv("LOCAL_RANK", "0")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setattr(torch.cuda, "set_device", lambda index: calls.append(("set_device", index)))
+    monkeypatch.setattr(
+        dist,
+        "init_process_group",
+        lambda *args, **kwargs: calls.append(("init", args, kwargs)),
+    )
+    device = init_distributed()
+    assert device == torch.device("cuda", 0)
+    assert calls == [
+        ("set_device", 0),
+        ("init", (), {"backend": "nccl", "init_method": "env://"}),
+    ]

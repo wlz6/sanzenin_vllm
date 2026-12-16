@@ -2,7 +2,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from engine.block_manager import BlockManager
-from engine.sequence import Sequence, SequenceStatus
+from engine.sequence import Sequence, SequenceStatus, require_int
 
 
 @dataclass
@@ -52,31 +52,58 @@ class Scheduler:
         max_model_len: int,  # 单个请求的最大总长度
         eos_token_ids: set[int],  # 模型终止token集合
     ) -> None:
-        assert max_num_seqs > 0
-        assert max_num_batched_tokens > 0
-        assert max_model_len > 1
-
-        assert max_model_len <= (block_manager.num_blocks * block_manager.block_size)
-
+        require_int("max_num_seqs", max_num_seqs)
+        require_int("max_num_batched_tokens", max_num_batched_tokens)
+        require_int("max_model_len", max_model_len, 2)
+        if max_model_len > block_manager.num_blocks * block_manager.block_size:
+            raise ValueError("max_model_len exceeds KV capacity")
+        for token in eos_token_ids:
+            require_int("eos_token_id", token, 0)
         self.block_manager = block_manager
         self.max_num_seqs = max_num_seqs
         self.max_num_batched_tokens = max_num_batched_tokens
         self.max_model_len = max_model_len
-        self.eos_token_ids = eos_token_ids
+        self.eos_token_ids = set(eos_token_ids)
 
         self.waiting: deque[Sequence] = deque()
         self.running: deque[Sequence] = deque()
 
     def add(self, seq: Sequence) -> None:
-        assert seq.status == SequenceStatus.WAITING
-        assert seq.block_size == self.block_manager.block_size
-        assert seq.num_computed_tokens == 0
-        assert not seq.block_table
-        assert seq not in self.waiting
-
+        if (
+            seq.status != SequenceStatus.WAITING
+            or seq.num_computed_tokens
+            or seq.block_table
+        ):
+            raise ValueError("Sequence must be waiting without KV blocks")
+        if seq.block_size != self.block_manager.block_size:
+            raise ValueError("Sequence block_size mismatch")
+        if seq in self.waiting:
+            raise ValueError("Sequence already queued")
+        seq.sampling_params.validate()
         if seq.num_tokens >= self.max_model_len:
             raise ValueError("prompt is too long")
         self.waiting.append(seq)
+
+    def cancel(self, seq_id: int) -> bool:
+        for queue in (self.waiting, self.running):
+            for seq in queue:
+                if seq.seq_id == seq_id:
+                    queue.remove(seq)
+                    self.block_manager.deallocate(seq)
+                    seq.status = SequenceStatus.CANCELLED
+                    return True
+        return False
+
+    def fail_all(self, output: ScheduleOutput | None) -> None:
+        # postprocess may already have removed some finished requests.
+        requests = set(self.running) | set(self.waiting)
+        if output is not None:
+            requests.update(item.seq for item in output.items)
+        for seq in requests:
+            self.block_manager.deallocate(seq)
+            seq.status = SequenceStatus.FAILED
+        self.running.clear()
+        self.waiting.clear()
 
     def _get_running_candidates(self) -> list[Sequence]:
         def priority(seq: Sequence) -> int:
@@ -193,9 +220,9 @@ class Scheduler:
     def postprocess(
         self, output: ScheduleOutput, sampled_tokens: dict[int, int]
     ) -> list[Sequence]:
-        """"""
         expected_ids = {item.seq.seq_id for item in output.items if item.should_sample}
-        assert set(sampled_tokens) == expected_ids
+        if set(sampled_tokens) != expected_ids:
+            raise RuntimeError("Sampled tokens do not match scheduled requests")
         finished: list[Sequence] = []
         for item in output.items:
             seq = item.seq

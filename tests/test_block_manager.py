@@ -12,6 +12,8 @@ except ModuleNotFoundError as exc:
         raise
     from engine.BlockManager import BlockManager
 
+pytestmark = pytest.mark.cpu
+
 
 def release(manager, seq):
     method = getattr(manager, "deallocate", None)

@@ -4,8 +4,8 @@ from math import inf
 
 import torch
 import torch.nn.functional as F
-from layers.base import BaseOP
 
+from layers.base import BaseOP
 from utils.distributed import (
     get_tp_rank,
     get_tp_size,
@@ -23,9 +23,13 @@ class VocabEmbedding(BaseOP):
 
 
 class LMHead(BaseOP):
-    def __init__(self, vocab_size: int, hidden_size: int) -> None:
+    def __init__(
+        self, vocab_size: int, hidden_size: int, *, weight: torch.Tensor | None = None
+    ) -> None:
         super().__init__()
-        self.weight = torch.empty(vocab_size, hidden_size)
+        if weight is not None and weight.shape != (vocab_size, hidden_size):
+            raise ValueError("Tied embedding shape mismatch")
+        self.weight = torch.empty(vocab_size, hidden_size) if weight is None else weight
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.linear(x, self.weight)
@@ -71,7 +75,9 @@ class VocabParallelEmbedding(VocabEmbedding):
 
 
 class ParallelLMHead(LMHead):
-    def __init__(self, vocab_size: int, hidden_size: int) -> None:
+    def __init__(
+        self, vocab_size: int, hidden_size: int, *, weight: torch.Tensor | None = None
+    ) -> None:
         self._tp_rank = get_tp_rank()
         self._tp_size = get_tp_size()
         self._org_vocab_size = vocab_size
@@ -81,7 +87,7 @@ class ParallelLMHead(LMHead):
         self._local_vocab_size = self._padded_vocab_size // self._tp_size
         self._vocab_start_index = self._tp_rank * self._local_vocab_size
         self._vocab_end_index = self._vocab_start_index + self._local_vocab_size
-        super().__init__(self._local_vocab_size, hidden_size)
+        super().__init__(self._local_vocab_size, hidden_size, weight=weight)
         self.register_weight_loader("weight", self._local_lmhead_parallel_weight)
 
     def _local_lmhead_parallel_weight(
