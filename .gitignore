@@ -1,6 +1,8 @@
 .venv/
 .venv.*/
 .python-version
+/.zed/
+/Spec.md
 __pycache__/
 *.py[cod]
 
